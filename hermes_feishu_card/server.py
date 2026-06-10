@@ -9,6 +9,7 @@ from typing import Any, Dict
 
 from aiohttp import web
 
+from .auth_flow import FeishuAuthFlowManager, InMemoryTokenStore
 from .bots import RouteResult
 from .events import EventValidationError, SidecarEvent
 from .metrics import SidecarMetrics
@@ -34,6 +35,7 @@ MESSAGE_LOCKS_KEY = web.AppKey("message_locks", dict)
 FOOTER_FIELDS_KEY = web.AppKey("footer_fields", Any)
 CARD_TITLE_KEY = web.AppKey("card_title", str)
 BASE_CARD_CONFIG_KEY = web.AppKey("base_card_config", dict)
+AUTH_MANAGER_KEY = web.AppKey("auth_manager", FeishuAuthFlowManager)
 UPDATE_MAX_ATTEMPTS = 3
 UPDATE_MIN_INTERVAL_SECONDS = 0.2
 TERMINAL_EVENTS = {"message.completed", "message.failed"}
@@ -47,6 +49,7 @@ def create_app(
     process_token: str = "",
     card_config: dict[str, Any] | None = None,
     bot_router: Any = None,
+    auth_manager: FeishuAuthFlowManager | None = None,
 ) -> web.Application:
     app = web.Application()
     card_config = card_config or {}
@@ -73,6 +76,7 @@ def create_app(
     app[ROUTING_DIAGNOSTICS_KEY] = _initial_routing_diagnostics(feishu_client)
     app[PROFILE_DIAGNOSTICS_KEY] = {}
     app[BASE_CARD_CONFIG_KEY] = dict(card_config)
+    app[AUTH_MANAGER_KEY] = auth_manager or FeishuAuthFlowManager(InMemoryTokenStore())
     footer_fields = card_config.get("footer_fields")
     app[FOOTER_FIELDS_KEY] = list(footer_fields) if isinstance(footer_fields, list) else None
     title = card_config.get("title")
@@ -80,6 +84,8 @@ def create_app(
     app.router.add_get("/health", _health)
     app.router.add_get("/messages/{message_id}/summary", _message_summary)
     app.router.add_get("/interactions/{interaction_id}", _interaction_result)
+    app.router.add_post("/auth/feishu/start", _auth_feishu_start)
+    app.router.add_get("/auth/feishu/flows/{flow_id}", _auth_feishu_flow_status)
     app.router.add_post("/card/actions", _card_actions)
     app.router.add_post("/events", _events)
     return app
@@ -157,6 +163,60 @@ async def _interaction_result(request: web.Request) -> web.Response:
     if result is None:
         return web.json_response({"ok": False, "error": "not found"}, status=404)
     return web.json_response({"ok": True, **result})
+
+
+async def _auth_feishu_start(request: web.Request) -> web.Response:
+    try:
+        payload = await request.json()
+    except ValueError:
+        return web.json_response({"ok": False, "error": "invalid json"}, status=400)
+    if not isinstance(payload, dict):
+        return web.json_response({"ok": False, "error": "payload must be object"}, status=400)
+
+    chat_id = str(payload.get("chat_id") or "").strip()
+    user_open_id = str(payload.get("user_open_id") or "").strip()
+    scopes = _auth_scopes(payload.get("scopes", payload.get("scope")))
+    if not chat_id or not user_open_id or not scopes:
+        return web.json_response(
+            {"ok": False, "error": "chat_id, user_open_id, and scopes are required"},
+            status=400,
+        )
+
+    bot_id = _resolve_auth_bot_id(request, payload, chat_id)
+    try:
+        client = _client_for_bot(request.app, bot_id)
+        manager: FeishuAuthFlowManager = request.app[AUTH_MANAGER_KEY]
+        flow = await manager.start(
+            client=client,
+            chat_id=chat_id,
+            user_open_id=user_open_id,
+            scopes=scopes,
+        )
+    except Exception as exc:
+        return web.json_response(
+            {"ok": False, "error": exc.__class__.__name__},
+            status=502,
+        )
+
+    return web.json_response(
+        {
+            "ok": True,
+            "awaiting_authorization": True,
+            "flow_id": flow.flow_id,
+            "message_id": flow.message_id,
+            "chat_id": flow.chat_id,
+            "user_open_id": flow.user_open_id,
+            "scope": flow.scope,
+        }
+    )
+
+
+async def _auth_feishu_flow_status(request: web.Request) -> web.Response:
+    manager: FeishuAuthFlowManager = request.app[AUTH_MANAGER_KEY]
+    status = await manager.status(request.match_info["flow_id"])
+    if status is None:
+        return web.json_response({"ok": False, "error": "not found"}, status=404)
+    return web.json_response({"ok": True, **status})
 
 
 async def _card_actions(request: web.Request) -> web.Response:
@@ -732,6 +792,41 @@ async def _retry_terminal_update(
         await asyncio.sleep(delay)
         if await _update_card_for_app(app, message_id, card, bot_id):
             return
+
+
+def _auth_scopes(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [item for item in value.split() if item.strip()]
+    if isinstance(value, list):
+        return [str(item).strip() for item in value if str(item).strip()]
+    return []
+
+
+def _resolve_auth_bot_id(request: web.Request, payload: dict[str, Any], chat_id: str) -> str | None:
+    explicit_bot_id = str(payload.get("bot_id") or "").strip()
+    profile_id = _safe_profile_id(payload.get("profile_id"))
+    if explicit_bot_id:
+        if isinstance(request.app[FEISHU_CLIENT_KEY], dict):
+            return f"{profile_id}:{explicit_bot_id}"
+        return explicit_bot_id
+
+    feishu_client = request.app[FEISHU_CLIENT_KEY]
+    if not _is_client_factory(feishu_client) and not isinstance(feishu_client, dict):
+        return None
+
+    event = SidecarEvent(
+        schema_version="1",
+        event="message.started",
+        conversation_id="auth",
+        message_id=f"auth-{int(time.time() * 1000)}",
+        chat_id=chat_id,
+        platform="feishu",
+        sequence=0,
+        created_at=time.time(),
+        data={"profile_id": profile_id},
+    )
+    route = _resolve_route(request, event)
+    return route.bot_id if route is not None else None
 
 
 def _resolve_route(request: web.Request, event: SidecarEvent) -> RouteResult | None:

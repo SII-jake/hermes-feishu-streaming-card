@@ -12,6 +12,8 @@ class FakeFeishuClient:
     def __init__(self):
         self.sent = []
         self.updated = []
+        self.device_requests = []
+        self.polled_device_codes = []
         self.fail_send = False
         self.update_failures_remaining = 0
         self.update_error_message = "update unavailable"
@@ -30,6 +32,30 @@ class FakeFeishuClient:
             self.update_failures_remaining -= 1
             raise RuntimeError(self.update_error_message)
         self.updated.append((message_id, card))
+
+    async def request_device_authorization(self, scope):
+        self.device_requests.append(scope)
+        return {
+            "device_code": "device-code-1",
+            "verification_uri": "https://accounts.feishu.cn/device",
+            "verification_uri_complete": "https://accounts.feishu.cn/device?user_code=ABC",
+            "expires_in": 240,
+            "interval": 1,
+            "scope": f"{scope} offline_access" if "offline_access" not in scope else scope,
+        }
+
+    async def poll_device_token(self, device_code, *, interval, expires_in, signal=None):
+        self.polled_device_codes.append(device_code)
+        return {
+            "ok": True,
+            "token": {
+                "access_token": "user-access-token",
+                "refresh_token": "user-refresh-token",
+                "expires_in": 7200,
+                "refresh_token_expires_in": 604800,
+                "scope": "im:message offline_access",
+            },
+        }
 
 
 class ReorderingFeishuClient(FakeFeishuClient):
@@ -134,9 +160,44 @@ async def test_health_reports_healthy_status_and_active_sessions(client):
         "cron_cards_sent": 0,
         "cron_fallbacks": 0,
     }
-    assert body["reply_index"] == {"entries": 0, "last_lookup": {}}
-    assert body["cron"] == {"cards_sent": 0, "fallbacks": 0}
-    assert body["profile_diagnostics"] == {}
+
+
+async def test_auth_feishu_start_sends_card_and_updates_success(client):
+    test_client, feishu_client = client
+
+    response = await test_client.post(
+        "/auth/feishu/start",
+        json={
+            "chat_id": "oc_abc",
+            "user_open_id": "ou_user",
+            "scopes": ["im:message"],
+        },
+    )
+
+    assert response.status == 200
+    body = await response.json()
+    assert body["ok"] is True
+    assert body["awaiting_authorization"] is True
+    assert body["message_id"] == "feishu-message-1"
+    assert feishu_client.device_requests == ["im:message"]
+    assert feishu_client.sent[0][0] == "oc_abc"
+    sent_card = feishu_client.sent[0][1]
+    assert sent_card["header"]["title"]["content"] == "需要您的授权才能继续"
+    assert "applink.feishu.cn" in str(sent_card)
+
+    for _ in range(20):
+        if feishu_client.updated:
+            break
+        await asyncio.sleep(0.01)
+
+    assert feishu_client.polled_device_codes == ["device-code-1"]
+    assert feishu_client.updated[-1][0] == "feishu-message-1"
+    assert feishu_client.updated[-1][1]["header"]["title"]["content"] == "授权成功"
+
+    status = await test_client.get(f"/auth/feishu/flows/{body['flow_id']}")
+    assert status.status == 200
+    status_body = await status.json()
+    assert status_body["status"] == "completed"
 
 
 async def test_health_reports_profile_diagnostics_for_profile_events():

@@ -13,6 +13,9 @@ import yaml
 DEFAULT_CONFIG: dict[str, dict[str, Any]] = {
     "server": {"host": "127.0.0.1", "port": 8765},
     "feishu": {"app_id": "", "app_secret": ""},
+    "auth": {
+        "token_store_path": "~/.hermes_feishu_card/user_tokens.json",
+    },
     "profiles": {},
     "bots": {"default": "default", "items": {}},
     "bindings": {

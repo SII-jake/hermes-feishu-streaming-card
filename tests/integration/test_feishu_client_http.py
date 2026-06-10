@@ -63,8 +63,41 @@ async def feishu_api():
         )
         return web.json_response({"code": 0, "msg": "ok", "data": {}})
 
+    async def device_authorization(request):
+        requests.append(
+            (
+                "device",
+                await request.post(),
+                dict(request.headers),
+            )
+        )
+        return web.json_response(
+            {
+                "device_code": "device-code-1",
+                "user_code": "ABCD",
+                "verification_uri": "https://accounts.feishu.cn/device",
+                "verification_uri_complete": "https://accounts.feishu.cn/device?user_code=ABCD",
+                "expires_in": 240,
+                "interval": 1,
+            }
+        )
+
+    async def oauth_token(request):
+        requests.append(("oauth-token", await request.post(), dict(request.headers)))
+        return web.json_response(
+            {
+                "access_token": "user-access-token",
+                "refresh_token": "user-refresh-token",
+                "expires_in": 7200,
+                "refresh_token_expires_in": 604800,
+                "scope": "im:message offline_access",
+            }
+        )
+
     app = web.Application()
     app.router.add_post("/auth/v3/tenant_access_token/internal", tenant_token)
+    app.router.add_post("/oauth/v1/device_authorization", device_authorization)
+    app.router.add_post("/authen/v2/oauth/token", oauth_token)
     app.router.add_post("/im/v1/messages", send_message)
     app.router.add_patch("/im/v1/messages/{message_id}", update_message)
     server = TestServer(app)
@@ -121,6 +154,54 @@ async def test_update_card_reuses_cached_token_and_patches_message(feishu_api):
     assert update_request[1] == "om_message_1"
     assert "更新" in update_request[2]["content"]
     assert update_request[3]["Authorization"] == "Bearer tenant-token-1"
+
+
+async def test_request_device_authorization_uses_basic_auth_and_offline_access(feishu_api):
+    test_client, requests, _token_calls = feishu_api
+    base = str(test_client.make_url("/")).rstrip("/")
+    client = FeishuClient(
+        FeishuClientConfig(
+            app_id="cli_test",
+            app_secret="secret",
+            base_url=base,
+            accounts_base_url=base,
+        )
+    )
+
+    device = await client.request_device_authorization("im:message")
+
+    assert device["device_code"] == "device-code-1"
+    request = requests[-1]
+    assert request[0] == "device"
+    assert request[1]["client_id"] == "cli_test"
+    assert request[1]["scope"] == "im:message offline_access"
+    assert request[2]["Authorization"].startswith("Basic ")
+
+
+async def test_poll_device_token_returns_user_token(feishu_api):
+    test_client, requests, _token_calls = feishu_api
+    base = str(test_client.make_url("/")).rstrip("/")
+    client = FeishuClient(
+        FeishuClientConfig(
+            app_id="cli_test",
+            app_secret="secret",
+            base_url=base,
+            accounts_base_url=base,
+        )
+    )
+
+    result = await client.poll_device_token(
+        "device-code-1",
+        interval=1,
+        expires_in=3,
+    )
+
+    assert result["ok"] is True
+    assert result["token"]["access_token"] == "user-access-token"
+    request = requests[-1]
+    assert request[0] == "oauth-token"
+    assert request[1]["grant_type"] == "urn:ietf:params:oauth:grant-type:device_code"
+    assert request[1]["device_code"] == "device-code-1"
 
 
 async def test_api_error_raises_without_exposing_secret(unused_tcp_port):

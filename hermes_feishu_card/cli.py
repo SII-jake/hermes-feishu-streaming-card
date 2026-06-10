@@ -1099,6 +1099,7 @@ async def _smoke_feishu_card_with_bot(config: dict, bot_id: str, chat_id: str) -
         "app_id": bot.app_id,
         "app_secret": bot.app_secret,
         "base_url": bot.base_url,
+        "accounts_base_url": bot.accounts_base_url,
         "timeout_seconds": bot.timeout_seconds,
     }
     return await _smoke_feishu_card(bot_config, chat_id)
@@ -1118,6 +1119,9 @@ async def _smoke_feishu_card(config: dict, chat_id: str) -> str:
             app_id=app_id,
             app_secret=app_secret,
             base_url=feishu.get("base_url", FeishuClientConfig.base_url),
+            accounts_base_url=feishu.get(
+                "accounts_base_url", FeishuClientConfig.accounts_base_url
+            ),
             timeout_seconds=feishu.get(
                 "timeout_seconds",
                 FeishuClientConfig.timeout_seconds,

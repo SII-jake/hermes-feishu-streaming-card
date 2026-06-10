@@ -18,6 +18,7 @@ class BotConfig:
     app_id: str
     app_secret: str
     base_url: str = FeishuClientConfig.base_url
+    accounts_base_url: str = FeishuClientConfig.accounts_base_url
     timeout_seconds: int | float = FeishuClientConfig.timeout_seconds
     card: dict[str, Any] = field(default_factory=dict)
 
@@ -161,6 +162,7 @@ class FeishuClientFactory:
                     app_id=bot.app_id,
                     app_secret=bot.app_secret,
                     base_url=bot.base_url,
+                    accounts_base_url=bot.accounts_base_url,
                     timeout_seconds=bot.timeout_seconds,
                 )
             )
@@ -221,6 +223,9 @@ def _bot_from_mapping(bot_id: str, name: str, value: dict[str, Any]) -> BotConfi
         app_id=app_id,
         app_secret=app_secret,
         base_url=str(value.get("base_url") or FeishuClientConfig.base_url),
+        accounts_base_url=str(
+            value.get("accounts_base_url") or FeishuClientConfig.accounts_base_url
+        ),
         timeout_seconds=value.get(
             "timeout_seconds", FeishuClientConfig.timeout_seconds
         ),

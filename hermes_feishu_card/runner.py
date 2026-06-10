@@ -9,6 +9,7 @@ from aiohttp import web
 from .bots import BotRegistry, FeishuClientFactory, RoutingContext
 from .bots import resolve_card_config as _resolve_card_config
 from .config import load_config
+from .auth_flow import FeishuAuthFlowManager, FileTokenStore
 from .feishu_client import FeishuClient, FeishuClientConfig
 from .server import create_app
 
@@ -42,6 +43,9 @@ def build_feishu_client(config: dict[str, Any]) -> NoopFeishuClient | FeishuClie
         app_id=app_id,
         app_secret=app_secret,
         base_url=feishu.get("base_url", FeishuClientConfig.base_url),
+        accounts_base_url=feishu.get(
+            "accounts_base_url", FeishuClientConfig.accounts_base_url
+        ),
         timeout_seconds=feishu.get(
             "timeout_seconds",
             FeishuClientConfig.timeout_seconds,
@@ -182,6 +186,14 @@ def main(argv: list[str] | None = None) -> int:
             process_token=args.token,
             card_config=config.get("card", {}),
             bot_router=boundary.router,
+            auth_manager=FeishuAuthFlowManager(
+                FileTokenStore(
+                    config.get("auth", {}).get(
+                        "token_store_path",
+                        "~/.hermes_feishu_card/user_tokens.json",
+                    )
+                )
+            ),
         ),
         host=server["host"],
         port=server["port"],
